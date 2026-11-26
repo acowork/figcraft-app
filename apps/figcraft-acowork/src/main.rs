@@ -347,6 +347,8 @@ mod tests {
         assert!(js.status().is_success());
         assert_eq!(header_str(js.headers(), "access-control-allow-origin"), "*");
         assert_eq!(header_str(js.headers(), "content-type"), "text/javascript");
+        // A content-hashed asset is cacheable: its name is its bytes.
+        assert_ne!(header_str(js.headers(), "cache-control"), "no-cache");
 
         let wasm = client
             .get(format!("{base}/ui/app.wasm"))
@@ -356,13 +358,32 @@ mod tests {
         assert!(wasm.status().is_success());
         assert_eq!(header_str(wasm.headers(), "content-type"), "application/wasm");
         assert_eq!(header_str(wasm.headers(), "access-control-allow-origin"), "*");
+        assert_ne!(header_str(wasm.headers(), "cache-control"), "no-cache");
 
         let page = client.get(format!("{base}/ui/")).send().await.unwrap();
         assert!(page.status().is_success());
         assert_eq!(header_str(page.headers(), "access-control-allow-origin"), "*");
+        // The entry page is built at serve time (the bridge script is woven in), so its identity is
+        // the running binary, not the URL: without this, an engine keeps answering the next loads
+        // from a heuristic cache and a reinstall under the same version never takes effect.
+        assert_eq!(header_str(page.headers(), "cache-control"), "no-cache");
+        let modified = header_str(page.headers(), "last-modified");
         let html = page.text().await.unwrap();
         assert!(html.contains("data-acowork-bridge"), "{html}");
         assert!(html.contains("view.themeDark"), "{html}");
+        // A picked file answers the request that made it, through that same input: the engine owns
+        // what a dialog was for (Open, Choose image), and the bridge must not guess. A rewrite onto
+        // a fixed app entry loses every picker but one.
+        assert!(html.contains("openRequest"), "{html}");
+        assert!(html.contains("input.files=dt.files"), "{html}");
+        // And the revalidation `no-cache` asks for is cheap: an unmodified page answers 304.
+        let again = client
+            .get(format!("{base}/ui/"))
+            .header("if-modified-since", modified)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(again.status(), reqwest::StatusCode::NOT_MODIFIED);
 
         let _ = std::fs::remove_dir_all(&dir);
     }
