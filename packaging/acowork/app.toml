@@ -1,5 +1,5 @@
 id = "figcraft"
-version = "0.18.2"
+version = "0.18.3"
 name = "FigCraft (ACowork)"
 description = "ACowork hosted adaptation of FigCraft - interface design and prototyping. Based on FigCraft by the ArtCraft team; not an ArtCraft product."
 icon = "figcraft"
@@ -24,7 +24,15 @@ mode = "webview"
 
 [ui.canvas]
 kind = "visual"
-preview_path = "/?file={workspace_file}"
+# The editor hands .figcraft workspace files to this app (ADR-121 pickVisualApp);
+# without it the file opens in the text editor and cannot be rendered.
+extensions = ["figcraft"]
+# Required by `kind = "visual"`, and deliberately path-free: figcraft-web reads no
+# file out of the URL (`query.rs` knows `#join`, `<meta name="figcraft-server">` and
+# `?control` only). The document reaches the page as bridge `openFile` bytes, so a
+# `{workspace_file}` here would just change the iframe src per file and reload the
+# frame — a fresh wasm instance per open, losing every font it had loaded.
+preview_path = "/"
 
 [ui.nav]
 label = "FigCraft (ACowork)"
