@@ -464,6 +464,13 @@ browser tab, or a host app showing it in an `<iframe>`, uses the commands it wou
 app. It is opt-in: the page installs `window.figcraft` only when its URL has a `control` query entry
 (`index.html?control`, which can be combined with other flags: `?webgl&control`).
 
+A host that has its own interface language names it in the same query: `?lang=zh-CN` (a BCP 47-style
+tag, the shape `pref.language` accepts). The page reads it before its first frame and lets it stand in
+for the browser's language, so the app opens in the language the host is showing — a message posted
+afterwards cannot reach that choice, because the language is picked once, at startup. It only stands
+in: a language chosen in Preferences wins, and a language the build cannot draw (CJK faces are not in
+a build without `FIGCRAFT_EMBED_CJK`) is not chosen at all.
+
 | Call | |
 |---|---|
 | `figcraft.request(method, params)` | any control method of this document → its `result` |

@@ -54,8 +54,18 @@ if [[ -n "$WEB_ARCHIVE" ]]; then
   cp -R "$(dirname "$index")/." "$OUT_DIR/ui/"
   rm -rf "$tmp"
 elif [[ "$WITH_WEB_UI" == "1" ]]; then
-  echo "Building figcraft-web via trunk..."
-  (cd "$ROOT/apps/figcraft-web" && trunk build --release)
+  # A web build has no system fonts: without an embedded CJK face it cannot draw a Chinese,
+  # Japanese or Korean UI at all, so the shell's interface language would silently stay English
+  # (`crates/ui-egui/src/cjk.rs` drops those catalogs from the picker and from `system`). The
+  # hosted app follows ACowork's language, so the package embeds the face (+16 MB, Noto Sans CJK SC
+  # from craft-fonts); set FIGCRAFT_NO_CJK=1 for a smaller build serving Latin languages only.
+  if [[ "${FIGCRAFT_NO_CJK:-}" == "1" ]]; then
+    echo "Building figcraft-web via trunk..."
+    (cd "$ROOT/apps/figcraft-web" && trunk build --release)
+  else
+    echo "Building figcraft-web via trunk (Noto Sans CJK embedded, +16 MB)..."
+    (cd "$ROOT/apps/figcraft-web" && FIGCRAFT_EMBED_CJK=1 trunk build --release)
+  fi
   cp -R "$ROOT/dist/web/." "$OUT_DIR/ui/"
 else
   cp -R "$ROOT/packaging/acowork/ui/." "$OUT_DIR/ui/"

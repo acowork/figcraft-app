@@ -65,11 +65,22 @@ if ($WebArchive) {
         }
     }
 } elseif ($WithWebUi) {
-    Write-Host "Building figcraft-web via trunk..."
+    # A web build has no system fonts: without an embedded CJK face it cannot draw a Chinese,
+    # Japanese or Korean UI at all, so the shell's interface language would silently stay English.
+    # The hosted app follows ACowork's language, so embed the face (+16 MB, Noto Sans CJK SC from
+    # craft-fonts); set FIGCRAFT_NO_CJK=1 for a smaller build serving Latin languages only.
+    $embedCjk = $Env:FIGCRAFT_NO_CJK -ne "1"
+    if ($embedCjk) {
+        Write-Host "Building figcraft-web via trunk (Noto Sans CJK embedded, +16 MB)..."
+        $Env:FIGCRAFT_EMBED_CJK = "1"
+    } else {
+        Write-Host "Building figcraft-web via trunk..."
+    }
     Push-Location (Join-Path $Root "apps\figcraft-web")
     try {
         trunk build --release
     } finally {
+        Remove-Item Env:FIGCRAFT_EMBED_CJK -ErrorAction SilentlyContinue
         Pop-Location
     }
     $webDist = Join-Path $Root "dist\web"

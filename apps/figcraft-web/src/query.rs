@@ -31,3 +31,23 @@ pub fn page_server(content: &str) -> Option<String> {
 pub fn control(search: &str) -> bool {
     search.strip_prefix('?').unwrap_or(search).split('&').any(|entry| entry.split('=').next() == Some("control"))
 }
+
+/// The interface language the page's host names in `?lang=` (`?lang=zh-CN`), as a tag.
+///
+/// ACowork puts the language its own interface is in into the URL it opens a hosted app with, and a
+/// web build chooses its language before its first frame — a message posted afterwards never reaches
+/// that choice. So the flag stands in for the browser's language while the preference is `system`,
+/// the way `VECTORCRAFT_LOCALE` does on the desktop; an explicit language picked in Preferences still
+/// wins. The shape is what `pref.language` accepts (a BCP 47-style tag, at most 35 characters, each
+/// part letters and digits); anything else is ignored rather than guessed at.
+pub fn lang(search: &str) -> Option<String> {
+    let value = search.strip_prefix('?').unwrap_or(search).split('&').find_map(|entry| match entry.split_once('=') {
+        Some(("lang", value)) => Some(value),
+        _ => None,
+    })?;
+    let tag = value.trim();
+    let shaped = tag.len() <= 35
+        && tag.starts_with(|c: char| c.is_ascii_alphabetic())
+        && tag.split(['-', '_']).all(|part| !part.is_empty() && part.len() <= 8 && part.chars().all(|c| c.is_ascii_alphanumeric()));
+    shaped.then(|| tag.to_string())
+}

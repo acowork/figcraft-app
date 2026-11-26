@@ -1,4 +1,4 @@
-//! Serve `/ui/` and inject the ACowork theme/openFile bridge into HTML.
+//! Serve `/ui/` and inject the ACowork theme/locale/openFile bridge into HTML.
 //!
 //! The upstream `figcraft-web` `index.html` is not edited. The adapter rewrites
 //! the response so the sandboxed iframe can listen for `{channel:"acowork"}`
@@ -17,7 +17,9 @@ const BRIDGE_MARK: &str = "data-acowork-bridge";
 const BRIDGE_STYLE: &str = r#"<style data-acowork-bridge="1">html,body{color-scheme:light;background:#f5f5f5;}</style>"#;
 
 /// Injected into served HTML. Enables `?control` (so `window.figcraft` exists)
-/// then maps ACowork theme / openFile messages onto the page command API.
+/// then maps ACowork theme / locale / openFile messages onto the page command API.
+/// The language also arrives as `?lang=` for the first frame (`apps/figcraft-web` reads it); this
+/// part is what follows a language change while the app runs.
 const BRIDGE_SCRIPT: &str = r##"<script data-acowork-bridge="1">
 (function(){
   var u=new URL(location.href);
@@ -31,27 +33,42 @@ const BRIDGE_SCRIPT: &str = r##"<script data-acowork-bridge="1">
     document.documentElement.style.colorScheme=s;
     document.body.style.background=dark?"#2c2c2c":"#f5f5f5";
   }
-  var lastTheme=null, themeTimer=null, lastCmd=null;
+  var lastTheme=null, lastCmd=null, lastLocale=null, lastLang=null, timers={};
+  // `window.figcraft` appears only once the wasm app is up, so every map retries until it can run.
+  function whenApp(key,apply){
+    if(apply())return;
+    if(timers[key])return;
+    timers[key]=setInterval(function(){
+      if(apply()){clearInterval(timers[key]);delete timers[key];}
+    },200);
+  }
   function applyTheme(d){
     if(d&&d.channel==="acowork"&&d.type==="theme") lastTheme=d;
     if(!lastTheme)return;
     var dark=lastTheme.theme==="dark";
     setScheme(dark);
-    function tryApply(){
+    whenApp("theme",function(){
       var f=window.figcraft;
       if(!f||typeof f.execute!=="function")return false;
       var cmd=dark?"view.themeDark":"view.themeLight";
-      if(cmd===lastCmd)return true;
-      try{f.execute(cmd,{}); lastCmd=cmd;}catch(e){}
+      if(cmd!==lastCmd){try{f.execute(cmd,{}); lastCmd=cmd;}catch(e){}}
       return true;
-    }
-    if(tryApply()){
-      if(themeTimer){clearInterval(themeTimer);themeTimer=null;}
-      return;
-    }
-    if(!themeTimer) themeTimer=setInterval(function(){
-      if(tryApply()&&themeTimer){clearInterval(themeTimer);themeTimer=null;}
-    },200);
+    });
+  }
+  // The shell's language, live. `pref.language` is the command the Preferences picker uses, and the
+  // web build keeps no language of its own between pages, so the shell stays the source of truth;
+  // the first frame is already right because ACowork names the language in the URL (`?lang=`).
+  function applyLocale(d){
+    if(d&&d.channel==="acowork"&&d.type==="locale"&&d.locale) lastLocale=d.locale;
+    if(!lastLocale)return;
+    whenApp("locale",function(){
+      var f=window.figcraft;
+      if(!f||typeof f.execute!=="function")return false;
+      if(lastLocale!==lastLang){
+        try{f.execute("pref.language",{language:lastLocale}); lastLang=lastLocale;}catch(e){}
+      }
+      return true;
+    });
   }
   function applyOpen(d){
     if(!d||d.channel!=="acowork"||d.type!=="openFile")return;
@@ -64,7 +81,7 @@ const BRIDGE_SCRIPT: &str = r##"<script data-acowork-bridge="1">
       try{f.openFile(d.name||"document.figcraft",b);}catch(e){}
     },200);
   }
-  window.addEventListener("message",function(e){applyTheme(e.data);applyOpen(e.data);});
+  window.addEventListener("message",function(e){applyTheme(e.data);applyLocale(e.data);applyOpen(e.data);});
   try{window.parent.postMessage({channel:"acowork",type:"ready"},"*");}catch(e){}
 })();
 </script>"##;
@@ -154,6 +171,7 @@ mod tests {
         let out = inject_acowork_bridge(html);
         assert!(out.contains(BRIDGE_MARK));
         assert!(out.contains("view.themeDark"));
+        assert!(out.contains("pref.language"), "a language change while the app runs");
         assert!(out.contains("openFile"));
         assert!(out.contains("color-scheme:light"));
         let again = inject_acowork_bridge(&out);
