@@ -24,110 +24,319 @@ const BRIDGE_STYLE: &str = r#"<style data-acowork-bridge="1">html,body{color-sch
 /// the host to pick a file the engine will not let this page pick, and forwards
 /// the app's saves (kept in the page by `captureDownloads`) back to the host as
 /// `saveFile` messages.
-const BRIDGE_SCRIPT: &str = r##"<script data-acowork-bridge="1">
+const BRIDGE_SCRIPT: &str = r##"<script data-acowork-bridge="2">
 (function(){
-  var u=new URL(location.href);
-  if(!u.searchParams.has("control")){
-    u.searchParams.set("control","1");
-    location.replace(u.pathname+u.search+u.hash);
-    return;
+  var APP="figcraft";
+  var PAGE=(window.parent&&window.parent!==window)?window.parent:null;
+  var TAGGED="data-acowork-canvas",observed=null,appReady=false;
+  var pending=null,opened=null,lastDark=null,applied=null,themeTimer=null,seen={};
+  var MAX_TRIES=6;
+
+  function post(m){try{if(PAGE)PAGE.postMessage(m,"*");}catch(e){}}
+  function api(){try{return window[APP]||null;}catch(e){return null;}}
+  function stopTimer(){if(themeTimer){clearInterval(themeTimer);themeTimer=null;}}
+
+  // The host learns the app is up from `hello` (bridge 2), and an old host from
+  // `ready`. Both, because a package outlives the Desktop build hosting it.
+  function hello(){
+    post({channel:"acowork",type:"hello",bridge:2,app:APP});
+    post({channel:"acowork",type:"ready"});
   }
-  function setScheme(dark){
-    var s=dark?"dark":"light";
-    document.documentElement.style.colorScheme=s;
-    document.body.style.background=dark?"#2c2c2c":"#f5f5f5";
+
+  // Anything the app throws reaches the host's log: without it a user's "it
+  // hangs" is a repro hunt with no evidence.
+  window.addEventListener("error",function(e){
+    post({channel:"acowork",type:"error",message:String((e&&e.message)||"script error")});
+  });
+  window.addEventListener("unhandledrejection",function(e){
+    post({channel:"acowork",type:"error",message:String((e&&e.reason)||"unhandled rejection")});
+  });
+
+  // The app's own light/dark command, over its page API.
+  function themeCommand(dark){
+    if(document.body)document.body.style.background=dark?"#2c2c2c":"#f5f5f5";
+    return [dark?"view.themeDark":"view.themeLight",{}];
   }
-  var lastTheme=null, themeTimer=null, lastCmd=null;
-  function applyTheme(d){
-    if(d&&d.channel==="acowork"&&d.type==="theme") lastTheme=d;
-    if(!lastTheme)return;
-    var dark=lastTheme.theme==="dark";
-    setScheme(dark);
-    function tryApply(){
-      var f=window.figcraft;
-      if(!f||typeof f.execute!=="function")return false;
-      var cmd=dark?"view.themeDark":"view.themeLight";
-      if(cmd===lastCmd)return true;
-      try{f.execute(cmd,{}); lastCmd=cmd;}catch(e){}
+
+  function applyTheme(){
+    if(lastDark===null)return;
+    document.documentElement.style.colorScheme=lastDark?"dark":"light";
+    if(applied===lastDark){stopTimer();return;}
+    var c=themeCommand(lastDark),a=api();
+    if(!c){applied=lastDark;stopTimer();return;}
+    try{
+      if(a&&typeof a.execute==="function"){a.execute(c[0],c[1]);applied=lastDark;}
+      else if(a&&typeof a.command==="function"){a.command(c[0],JSON.stringify(c[1]));applied=lastDark;}
+    }catch(e){}
+    if(applied===lastDark)stopTimer();
+  }
+  function startTheme(){applyTheme();if(applied===null&&!themeTimer)themeTimer=setInterval(applyTheme,200);}
+
+  // The host's interface language, mapped onto the app's own command. The table
+  // and the command are the app's business, the waiting for its page API to
+  // exist is the bridge's — same split as the theme above.
+  var lastLang=null,langApplied=null,langTimer=null;
+  function langCommand(tag){return null;}
+  function stopLang(){if(langTimer){clearInterval(langTimer);langTimer=null;}}
+
+  function applyLang(){
+    if(lastLang===null)return;
+    if(langApplied===lastLang){stopLang();return;}
+    var c=null,a=api();
+    // The table is the app's own code and a broken one is a build bug, not something to
+    // retry: say nothing and stop, so a throwing mapping cannot have the bridge polling
+    // the host with an error every tick.
+    try{c=langCommand(lastLang);}catch(e){langApplied=lastLang;stopLang();return;}
+    if(!c){langApplied=lastLang;stopLang();return;}
+    try{
+      if(a&&typeof a.execute==="function"){a.execute(c[0],c[1]);langApplied=lastLang;}
+      else if(a&&typeof a.command==="function"){a.command(c[0],JSON.stringify(c[1]));langApplied=lastLang;}
+    }catch(e){}
+    if(langApplied===lastLang)stopLang();
+  }
+  function startLang(){applyLang();if(langApplied===null&&!langTimer)langTimer=setInterval(applyLang,200);}
+
+  // The font stack lives in the app's wasm memory, so every frame reload starts
+  // without it. Faces are fetched from this app's own origin and kept in the
+  // page's own store, so a reopen of the same document re-adds them locally
+  // instead of moving the bytes again.
+  var FONT_STORE="acowork-fonts",fontDbPromise=null;
+
+  function fontStore(mode,run){
+    if(!fontDbPromise){
+      if(typeof indexedDB==="undefined")return Promise.reject(new Error("no indexedDB"));
+      fontDbPromise=new Promise(function(res,rej){
+        try{
+          var r=indexedDB.open(FONT_STORE,1);
+          r.onupgradeneeded=function(){try{r.result.createObjectStore("fonts");}catch(e){}}
+          r.onsuccess=function(){res(r.result);}
+          r.onerror=function(){rej(r.error);}
+        }catch(e){rej(e);}
+      });
+    }
+    return fontDbPromise.then(function(db){
+      return new Promise(function(res,rej){
+        var tx=db.transaction("fonts",mode),req=run(tx.objectStore("fonts"));
+        tx.oncomplete=function(){res(req&&req.result);}
+        tx.onerror=tx.onabort=function(){rej(tx.error||new Error("font store failed"));}
+      });
+    });
+  }
+
+  function addFont(f){
+    var a=api();
+    if(!a||typeof a.execute!=="function"||!f||!f.data)return Promise.resolve(false);
+    return Promise.resolve(a.execute("font.add",{data:f.data,name:f.name||"font"}))
+      .then(function(){return true;},function(){return false;});
+  }
+
+  function remember(f){
+    try{
+      fontStore("readwrite",function(s){
+        return s.put({family:f.family||f.name,name:f.name||"font",data:f.data},f.family||f.name||"font");
+      }).catch(function(){});
+    }catch(e){}
+  }
+
+  // A document names its typefaces and carries no glyphs (a PDF does, which is
+  // why PdfCraft reads fine), so a deck in 宋体 draws tofu unless the app has the
+  // face. The app reports what its document needs (`font.missing`) and this
+  // same origin serves the machine's own copy at `/fonts/<family>` — the copy
+  // the user already owns, never shipped in the package. The host is not
+  // involved at all.
+  function missingNames(r){
+    var list=(r&&r.missing)||[],out=[];
+    for(var i=0;i<list.length;i++){
+      var v=list[i];
+      var name=(typeof v==="string")?v:(v&&v.font)||"";
+      if(name)out.push(name);
+    }
+    return out;
+  }
+
+  // `/fonts/<family>` of the app, wherever this page is mounted: ACowork serves the app under
+  // `/api/apps/<id>/ui/` and proxies `/api/apps/<id>/fonts/*` to it, so a bare `/fonts` would
+  // hit the Gateway root and 404. Opened directly, the base is empty.
+  function fontUrl(family){
+    var at=(location.pathname||"").indexOf("/ui/");
+    var base=at>=0?(location.pathname||"").slice(0,at):"";
+    return base+"/fonts/"+encodeURIComponent(family);
+  }
+
+  // A face that could not be fetched is the reason a document still draws tofu and still
+  // says "isn't installed". Say so on the host's notice bar instead of failing silently:
+  // the URL and the status are the whole diagnosis.
+  var fontFails={};
+  function fontFail(family,why){
+    if(fontFails[family])return;
+    fontFails[family]=1;
+    post({channel:"acowork",type:"notify",message:"font "+family+": "+why});
+  }
+
+  // One family: the local copy first (a page reload keeps nothing in wasm, so
+  // the bytes are re-added here), then this app's own `/fonts/<family>`.
+  function loadFamily(family){
+    return fontStore("readonly",function(s){return s.get(family);}).catch(function(){return null;})
+      .then(function(row){
+        if(row&&row.data)return addFont(row);
+        var url=fontUrl(family);
+        return fetch(url).then(function(r){
+          if(!r.ok){fontFail(family,url+" -> HTTP "+r.status);return false;}
+          return r.text().then(function(b64){
+            var f={family:family,name:family,data:b64};
+            return addFont(f).then(function(ok){
+              if(ok)remember(f);else fontFail(family,"font.add refused "+family);
+              return ok;
+            });
+          });
+        }).catch(function(e){fontFail(family,url+" -> "+String(e&&e.message||e));return false;});
+      });
+  }
+
+  function loadMissing(a,want){
+    var i=0,loaded=0;
+    return new Promise(function(res){
+      (function next(){
+        if(i>=want.length)return res(loaded);
+        loadFamily(want[i++]).then(function(ok){if(ok)loaded++;}).then(next,next);
+      })();
+    });
+  }
+
+  // The fonts of the document just handed over. `done` always runs: a face this
+  // machine does not have must never hold the document hostage.
+  function settleFonts(a,done){
+    if(!a||typeof a.execute!=="function")return done();
+    var deadline=Date.now()+4000,quiet=0,QUIET_POLLS=3;
+    function poll(){
+      if(Date.now()>deadline)return done();
+      Promise.resolve().then(function(){return a.execute("font.missing",{});})
+        .then(function(r){
+          // An app that says `ready:false` has not parsed the document yet, so
+          // its empty list is "nothing to say", not "no fonts needed". An app
+          // without the flag gets the benefit of the doubt after a second look.
+          var undecided=(r&&r.ready===false)||(r&&r.ready===undefined&&!missingNames(r).length&&++quiet<QUIET_POLLS);
+          if(undecided)return setTimeout(poll,100);
+          var want=missingNames(r);
+          if(!want.length)return done();
+          quiet=0;
+          return loadMissing(a,want).then(function(loaded){
+            // Nothing loadable: a face this machine lacks is no reason to keep
+            // the document waiting.
+            if(loaded)return setTimeout(poll,0);
+            return done();
+          });
+        })
+        .catch(function(){done();}); // an app without `font.missing`
+    }
+    setTimeout(poll,80);
+  }
+
+  // Every canvas the app draws on: `data-host="page"` turns on the app's own
+  // host bridge on that element, and the app reads it once at startup, so it is
+  // set on any canvas as soon as one appears.
+  function canvases(){
+    var out=[],list;
+    try{list=document.getElementsByTagName("canvas");}catch(e){return out;}
+    for(var i=0;i<list.length;i++){
+      if(!list[i].hasAttribute("data-host"))list[i].setAttribute("data-host","page");
+      out.push(list[i]);
+    }
+    return out;
+  }
+
+  // Listen on each canvas once. `<app>:ready` is the app's "host bridge is
+  // listening" signal and it does not bubble, so it is attached per canvas.
+  function watch(){
+    var list=canvases();
+    for(var i=0;i<list.length;i++){
+      var el=list[i];
+      if(el.hasAttribute(TAGGED))continue;
+      el.setAttribute(TAGGED,"1");
+      el.addEventListener(APP+":ready",function(){appReady=true;flush();});
+      el.addEventListener(APP+":save",function(e){
+        var d=e.detail||{};
+        // The app hands save bytes over as a transferred ArrayBuffer; the host writes a
+        // Uint8Array (an ArrayBuffer has no `.length`, so base64 of it is empty — the file
+        // lands on disk empty and reopens as "not a file this app can read").
+        var b=d.bytes;
+        var bytes=b?(b instanceof Uint8Array?b:new Uint8Array(b)):b;
+        post({channel:"acowork",type:"saveFile",name:d.name||"",saveAs:!!d.saveAs,bytes:bytes,id:d.id});
+      });
+      el.addEventListener(APP+":failed",function(e){
+        post({channel:"acowork",type:"notify",message:String((e.detail||{}).error||"the app reported a failure")});
+      });
+      captureDownloads();
+      startTheme();
+      startLang();
+    }
+  }
+
+  function captureDownloads(){
+    var captured={},saveTimer=null;
+    function poll(){
+      var f=api();
+      if(!f||typeof f.files!=="function"||typeof f.readFile!=="function")return;
+      Promise.resolve(f.files()).then(function(list){
+        (list||[]).forEach(function(entry){
+          if(!entry||captured[entry.path]===entry.size)return;
+          captured[entry.path]=entry.size;
+          Promise.resolve(f.readFile(entry.path)).then(function(b){
+            if(!(b instanceof Uint8Array)) b=new Uint8Array(b||[]);
+            try{post({channel:"acowork",type:"saveFile",name:entry.path,bytes:b,saveAs:true});}catch(e){}
+          }).catch(function(){});
+        });
+      }).catch(function(){});
+    }
+    function arm(){
+      var f=api();
+      if(!f||typeof f.captureDownloads!=="function")return false;
+      try{f.captureDownloads(true);}catch(e){return false;}
+      if(!saveTimer) saveTimer=setInterval(poll,400);
       return true;
     }
-    if(tryApply()){
-      if(themeTimer){clearInterval(themeTimer);themeTimer=null;}
-      return;
-    }
-    if(!themeTimer) themeTimer=setInterval(function(){
-      if(tryApply()&&themeTimer){clearInterval(themeTimer);themeTimer=null;}
-    },200);
+    if(arm())return;
+    var wait=setInterval(function(){if(arm()){clearInterval(wait);wait=null;}},300);
   }
-  function post(msg){
-    try{window.parent.postMessage(Object.assign({channel:"acowork"},msg),"*");}catch(e){}
-  }
-  // A hand-over is answered: `opened` once the app has the document, `openFailed`
-  // with the app's own reason. An unacked hand-over is retried by the host, so a
-  // delivered id is remembered and never opened twice.
-  var handled={},handledCount=0;
-  function markHandled(id){
-    if(handledCount>16){handled={};handledCount=0;}
-    handled[id]=true;handledCount++;
-  }
-  // Bridge messages can land before the wasm has installed `window.figcraft`
-  // (this script answers the host as soon as it runs, the API arrives with the
-  // instance), so a hand-over waits for it rather than being dropped.
-  // This is the host offering a document the page never asked for (a workspace
-  // file opened from the gallery): the app's own entry takes it.
-  function deliver(d){
-    var id=(d.id===undefined||d.id===null)?null:d.id;
-    if(id!==null&&handled[id])return;
-    if(id!==null)markHandled(id);
-    var bytes=d.bytes;
-    if(!(bytes instanceof Uint8Array))bytes=new Uint8Array(bytes||[]);
-    var name=d.name||"document.figcraft";
-    var ack=function(ok,e){
-      if(id===null)return;
-      post(ok?{type:"opened",id:id}:{type:"openFailed",id:id,error:String(e&&(e.message||e)||"the app refused the document")});
-    };
-    var waited=0;
-    var t=setInterval(function(){
-      var f=window.figcraft;
-      if(f&&typeof f.openFile==="function"){
-        clearInterval(t);
-        try{Promise.resolve(f.openFile(name,bytes)).then(function(){ack(true)},function(e){ack(false,e)});}catch(e){ack(false,e)}
-        return;
-      }
-      waited+=200;
-      if(waited>=20000){clearInterval(t);ack(false,new Error("the app never finished starting"));}
-    },200);
-  }
-  // The host picks the file when the engine will not let this page do it:
-  // WKWebView honours a chooser only while the window still holds its user
-  // activation, and egui clicks from a later animation frame, so the click is
-  // dropped and no panel appears (WebView2 is lenient — the same build behaves
-  // differently per platform). The browser's own click stays in charge unless the
-  // host says it serves `openRequest`: an older host would answer nothing and the
-  // app would lose a picker that works.
-  var hostCanOpen=false,pick=null,pickSeq=0;
+
+  // The app's own file chooser, answered by the host instead.
+  //
+  // A wasm app raises it two ways and both end on the same foreign card: with no
+  // transient user activation rfd never clicks its input at all — it shows an
+  // "Ok / Cancel" box around a bare `<input type=file>` — and with activation the
+  // click goes to a panel the shell never sees. The host asks the OS instead: a
+  // native dialog needs no activation. Only once the host says it serves
+  // `openRequest`, because an older host answers nothing and the app would have
+  // lost a picker that used to work.
+  var PICK_MS=300000,hostCanOpen=false,pick=null,pickSeq=0,answered={},answeredCount=0;
   var inputClick=window.HTMLInputElement?window.HTMLInputElement.prototype.click:null;
+  function markAnswered(id){
+    if(answeredCount>16){answered={};answeredCount=0;}
+    answered[id]=true;answeredCount++;
+  }
+
   function endPick(){
     if(!pick)return;
     clearTimeout(pick.timer);
     var input=pick.input;
     pick=null;
-    // The app's own pick stays outstanding until its input closes; a pending one
+    // The app's pick stays outstanding until its input closes, and a pending one
     // blocks every later pick, so close it even though the file never came.
     try{input.dispatchEvent(new Event("cancel"));}catch(e){}
   }
-  // The answer to a pick this page asked for goes back *through that input*: the
-  // engine built it, the engine reads `input.files` and routes the contents to
-  // whoever was waiting (File > Open, the colour panel's Choose image, an
-  // import). Handing the bytes to a fixed entry instead would answer every
-  // dialog with the wrong one — so this page never decides what a pick was for.
+
+  // The answer goes back *through the input that asked*: the app built it, the app
+  // reads `input.files` and routes the contents to whoever was waiting (File >
+  // Open, an image import, a template). Handing the bytes to a fixed entry instead
+  // would answer every dialog with the wrong one, so this page never decides what
+  // a pick was for.
   function fillPick(d){
     var p=pick;
     pick=null;
     if(!p)return;
     clearTimeout(p.timer);
-    markHandled(p.id);
-    var input=p.input,name=d.name||"document.figcraft",bytes=d.bytes;
+    markAnswered(p.id);
+    var input=p.input,name=d.name||"document",bytes=d.bytes;
     if(!(bytes instanceof Uint8Array))bytes=new Uint8Array(bytes||[]);
     var ok=false;
     try{
@@ -140,66 +349,176 @@ const BRIDGE_SCRIPT: &str = r##"<script data-acowork-bridge="1">
       // A build that will not accept an outside file says so and closes its own
       // dialog: a silent drop would leave the app waiting for a pick nobody answers.
       try{input.dispatchEvent(new Event("cancel"));}catch(e){}
-      post({type:"openFailed",id:p.id,error:"this app build cannot take a host-picked file"});
+      post({channel:"acowork",type:"openFailed",id:p.id,error:"this app build cannot take a host-picked file"});
       return;
     }
-    // The engine settles a pick on the page getting its focus back, and reads the
-    // file from a `change`; a hidden input has to be focusable for that to land.
+    // The app settles its pick on a `change` from the input, and a hidden one has
+    // to be focusable for the read to land.
     try{input.focus();}catch(e){}
     input.dispatchEvent(new Event("change"));
-    post({type:"opened",id:p.id});
+    post({channel:"acowork",type:"opened",id:p.id});
   }
+
+  function beginPick(input){
+    if(pick&&pick.input===input)return;   // the same dialog, seen from both entrances
+    if(pick)endPick();
+    var id="host-"+(++pickSeq);
+    pick={id:id,input:input,timer:setTimeout(endPick,PICK_MS)};
+    post({channel:"acowork",type:"openRequest",id:id,accept:input.accept||""});
+  }
+
+  // rfd's no-activation fallback: the card is in the page and nothing was ever
+  // clicked, so the patch below cannot fire. Take the card down the moment one
+  // appears — the app keeps waiting on its own input either way.
+  function takeover(){
+    if(!hostCanOpen||pick)return;
+    var input=document.getElementById("rfd-input");
+    if(!input||input.type!=="file"||input.multiple)return;
+    var ov=document.getElementById("rfd-overlay");
+    if(!ov||ov.className.indexOf("hidden")>=0)return;
+    ov.className="hidden";
+    beginPick(input);
+  }
+
   if(inputClick){
     window.HTMLInputElement.prototype.click=function(){
-      if(this.type!=="file"||!hostCanOpen)return inputClick.call(this);
-      if(pick)endPick();
-      var id="host-"+(++pickSeq);
-      pick={id:id,input:this,timer:setTimeout(endPick,60000)};
-      post({type:"openRequest",id:id,accept:this.accept||""});
+      // A multi-select pick is not the host's to answer: it serves one file.
+      if(this.type!=="file"||!hostCanOpen||this.multiple)return inputClick.call(this);
+      var ov=document.getElementById("rfd-overlay");
+      if(ov)ov.className="hidden";
+      beginPick(this);
     };
   }
-  function applyHost(d){
+
+  function fire(kind,detail){
+    var list=canvases();
+    for(var i=0;i<list.length;i++){
+      try{list[i].dispatchEvent(new CustomEvent(APP+":"+kind,{detail:detail||{}}));}catch(e){}
+    }
+  }
+
+  // A workspace file reaches the app as bytes: through its page API when that
+  // takes bytes (VectorCraft), else as its host bridge's open message. Delivery
+  // is reported back (`opened` / `openFailed`) so the host never sits on a
+  // loader waiting for something that already went wrong.
+  function deliver(d){
+    var b=d.bytes;
+    if(!b)return;
+    var bytes=(b instanceof Uint8Array)?b:new Uint8Array(b);
+    var name=d.name||"document";
+    pending={name:name,bytes:bytes,id:d.id,key:name+":"+bytes.length,tries:0};
+    attempt(pending);
+  }
+
+  function dispatchOpen(p){
+    var list=canvases();
+    for(var i=0;i<list.length;i++){
+      try{list[i].dispatchEvent(new CustomEvent(APP+":open",{detail:{name:p.name,bytes:p.bytes}}));}catch(e){}
+    }
+  }
+
+  function attempt(p){
+    if(!p||pending!==p)return;
+    var a=api();
+    if(a&&typeof a.openFile==="function"){
+      try{
+        a.openFile(p.name,p.bytes);
+        // Acknowledged only once the document's fonts are in, so the host keeps
+        // its loader up and the file is painted once, with the right glyphs.
+        settleFonts(a,function(){finish(p);});
+        return;
+      }catch(e){}
+    }
+    watch();
+    if(!appReady&&p.tries<3){retry(p);return;}  // its host bridge has not announced itself yet
+    // Sent anyway past the third try: an app that is up but missed the signal
+    // still opens the document, and one that is not says `openFailed`.
+    dispatchOpen(p);
+    settleFonts(a,function(){finish(p);});
+  }
+
+  function finish(p){
+    if(!p)return;
+    if(pending===p)pending=null;
+    if(opened===p.key)return;
+    opened=p.key;
+    post({channel:"acowork",type:"opened",id:p.id,name:p.name});
+    // The document is on screen; the font menu still has only the bundled faces until the
+    // ones a report or a slide most often picks are here. Load those now, in idle time, so
+    // the visible document is never delayed by a face nobody asked for.
+    setTimeout(preloadCommon,600);
+  }
+
+  // Common faces a Chinese document picks by hand. Names, not files: `/fonts` decides which
+  // of them this machine has.
+  var COMMON=["宋体","微软雅黑"];
+  function preloadCommon(){
+    var a=api();
+    if(!a||typeof a.execute!=="function"||pending)return;
+    var i=0;
+    (function next(){
+      if(i>=COMMON.length||pending)return;
+      var name=COMMON[i++];
+      var again=function(){setTimeout(next,50);};
+      // Ask what the app can *draw*, not what this document lacks: a menu font is not in the
+      // document, so `font.missing` answers "not missing" for exactly the ones wanted here.
+      Promise.resolve()
+        .then(function(){return a.execute("font.list",{all:true});})
+        .then(function(r){
+          var fams=(r&&r.families)||[];
+          var have=fams.some(function(f){return String(f).toLowerCase()===name.toLowerCase();});
+          return have?null:loadFamily(name);
+        })
+        .then(again,again);
+    })();
+  }
+
+  function retry(p){
+    if(!p||pending!==p)return;
+    p.tries++;
+    if(p.tries>=MAX_TRIES){
+      pending=null;
+      post({channel:"acowork",type:"openFailed",id:p.id,error:"the app did not start in time, so the document was not handed over"});
+      return;
+    }
+    setTimeout(function(){attempt(p);},1000);
+  }
+
+  // A document that arrives before the app is up waits here; the first canvas
+  // flushes it.
+  function flush(){if(pending)attempt(pending);}
+
+  try{
+    observed=new MutationObserver(function(){watch();takeover();});
+    observed.observe(document.documentElement,{childList:true,subtree:true});
+  }catch(e){}
+  watch();
+
+  window.addEventListener("message",function(e){
+    var d=e.data;
     if(!d||d.channel!=="acowork")return;
-    if(d.type==="caps"){hostCanOpen=(d.features||[]).indexOf("openRequest")>=0;return;}
-    if(d.type==="openCancelled"){if(!d.id||!pick||pick.id===d.id)endPick();return;}
-    if(d.type!=="openFile")return;
-    var id=(d.id===undefined||d.id===null)?null:d.id;
-    // A retried hand-over must not open the same document twice.
-    if(id!==null&&handled[id])return;
-    if(pick&&pick.id===id){fillPick(d);return;}
-    deliver(d);
-  }
-  // Save forwarding: the wasm's own host bridge needs a same-origin parent, which an
-  // ACowork iframe is not, so keep saves in the page instead and post each new file up
-  // as `saveFile` (saveAs: the canvas binds no workspace file, the user always picks).
-  var saveTimer=null,captured={};
-  function pollSaves(){
-    var f=window.figcraft;
-    if(!f||typeof f.files!=="function"||typeof f.readFile!=="function")return;
-    Promise.resolve(f.files()).then(function(list){
-      list.forEach(function(entry){
-        if(captured[entry.path]===entry.size)return;
-        captured[entry.path]=entry.size;
-        Promise.resolve(f.readFile(entry.path)).then(function(b){
-          if(!(b instanceof Uint8Array)) b=new Uint8Array(b||[]);
-          try{post({type:"saveFile",name:entry.path,bytes:b,saveAs:true});}catch(e){}
-        }).catch(function(){});
-      });
-    }).catch(function(){});
-  }
-  function startCapture(){
-    var f=window.figcraft;
-    if(!f||typeof f.captureDownloads!=="function")return;
-    try{f.captureDownloads(true);}catch(e){return;}
-    if(!saveTimer) saveTimer=setInterval(pollSaves,400);
-  }
-  var captureTimer=setInterval(function(){
-    if(window.figcraft&&typeof window.figcraft.captureDownloads==="function"){clearInterval(captureTimer);startCapture();}
-  },300);
-  window.addEventListener("message",function(e){applyTheme(e.data);applyHost(e.data);});
-  // `hello` with the bridge version: it is what gets the host to retry an
-  // unacknowledged hand-over and to show the app's refusal instead of swallowing it.
-  post({type:"hello",bridge:2});
+    if(d.type==="theme"){lastDark=(d.theme==="dark");applied=null;startTheme();}
+    // A repeat of the same tag is dropped: the host re-sends its language on every
+    // chrome change, and re-applying it would undo a language the user picked in
+    // the app's own options.
+    else if(d.type==="locale"){if(d.locale&&d.locale!==lastLang){lastLang=d.locale;langApplied=null;startLang();}}
+    else if(d.type==="caps"){
+      hostCanOpen=(d.features||[]).indexOf("openRequest")>=0;
+      if(hostCanOpen)takeover();
+    }
+    else if(d.type==="openCancelled"){if(!d.id||(pick&&pick.id===d.id))endPick();}
+    else if(d.type==="openFile"){
+      var id=(d.id===undefined||d.id===null)?null:d.id;
+      if(pick&&id!==null&&pick.id===id){fillPick(d);return;}
+      // An answer this page already gave is not a second document to open.
+      if(id!==null&&answered[id])return;
+      deliver(d);
+    }
+    else if(d.type==="saved")fire("saved",{id:d.id});
+    else if(d.type==="saveFailed")fire("failed",{error:d.error||"save failed",id:d.id});
+  });
+
+  hello();
 })();
 </script>"##;
 
