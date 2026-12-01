@@ -1,6 +1,6 @@
-//! `#join=` and `?control` in the page's URL, and the server the page names for itself.
+//! `#join=`, `?control` and `?lang=` in the page's URL, and the server the page names for itself.
 
-use crate::query::{control, join_link, page_server};
+use crate::query::{control, join_link, lang, page_server};
 
 #[test]
 fn join_takes_the_rest_of_the_fragment() {
@@ -48,4 +48,27 @@ fn a_page_names_its_own_server_without_a_key() {
     {
         assert_eq!(page_server(bad), None, "{bad:?} is ignored");
     }
+}
+
+#[test]
+fn a_host_names_the_interface_language() {
+    assert_eq!(lang("?control=1&lang=zh-CN").as_deref(), Some("zh-CN"), "as ACowork sends it");
+    assert_eq!(lang("?lang=ja&control=1").as_deref(), Some("ja"), "in any order");
+    assert_eq!(lang("lang=pt-BR").as_deref(), Some("pt-BR"), "no leading ?");
+    assert_eq!(lang("?lang=zh_Hans").as_deref(), Some("zh_Hans"), "underscores are the tag's own");
+    assert_eq!(lang("?lang=es-419").as_deref(), Some("es-419"));
+    assert_eq!(lang("?lang=zh-CN&lang=en").as_deref(), Some("zh-CN"), "the first entry, as UrlSearchParams reads it");
+}
+
+#[test]
+fn a_language_flag_is_not_guessed_at() {
+    assert_eq!(lang("?control=1"), None, "no flag: the browser's language decides");
+    assert_eq!(lang("?lang="), None, "empty");
+    assert_eq!(lang("?lang"), None, "no value to read");
+    assert_eq!(lang("?xlang=en&lang2=en"), None, "only the whole entry name");
+    assert_eq!(lang("?lang=zh%2DCN"), None, "an escaped tag is not decoded here");
+    assert_eq!(lang("?lang=-CN"), None, "a tag starts with a letter");
+    assert_eq!(lang("?lang=zh--CN"), None, "no empty part");
+    assert_eq!(lang("?lang=zh-CN.UTF-8"), None, "a POSIX locale name is not a tag");
+    assert_eq!(lang(&format!("?lang={}", "a".repeat(36))), None, "overlong");
 }

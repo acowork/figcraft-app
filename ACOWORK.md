@@ -25,6 +25,23 @@ so it is not presented as an ArtCraft product.
 | [`packaging/acowork`](packaging/acowork) | `app.toml` + stage scripts for an unsigned `.app` tree |
 | [`apps/figcraft-web`](apps/figcraft-web) | Upstream Trunk/WASM UI (copied into package `ui/` when ready) |
 
+## Interface language
+
+ACowork opens the app with the language its own interface is in, in the entry URL
+(`/ui/?control=1&lang=zh-CN&v=…#ticket=…`), and pushes `locale` over the bridge when it changes.
+
+| When | Who | What |
+|---|---|---|
+| First frame | [`apps/figcraft-web`](apps/figcraft-web) | `query::lang()` reads `?lang=` and `Services::system_language()` prefers it over `navigator.language`, so Preferences ▸ Language ▸ System starts in the shell's language |
+| While running | [`apps/figcraft-acowork/src/ui.rs`](apps/figcraft-acowork/src/ui.rs) | the injected bridge runs `pref.language {language}` for a `locale` message, once the page command API exists (retried, deduplicated) |
+
+A Chinese, Japanese or Korean UI needs embedded CJK faces: a web build has no system fonts, and
+`cjk::can_show` drops a language it cannot draw — the app would stay English however the shell is
+set. `packaging/acowork/package.{sh,ps1}` therefore build the web UI with `FIGCRAFT_EMBED_CJK=1`
+(+16 MB, Noto Sans CJK SC from craft-fonts); `FIGCRAFT_NO_CJK=1` builds the smaller Latin-only UI.
+Traditional Chinese has no embedded face yet, so it stays out of reach on the web until craft-fonts
+supplies Noto Sans CJK TC.
+
 ## Build a package tree (Windows)
 
 ```powershell

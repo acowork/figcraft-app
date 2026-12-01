@@ -1,4 +1,4 @@
-//! Serve `/ui/` and inject the ACowork theme/openFile/save bridge into HTML.
+//! Serve `/ui/` and inject the ACowork theme/locale/openFile/save bridge into HTML.
 //!
 //! The upstream `figcraft-web` `index.html` is not edited. The adapter rewrites
 //! the response so the sandboxed iframe can listen for `{channel:"acowork"}`
@@ -20,10 +20,12 @@ const BRIDGE_MARK: &str = "data-acowork-bridge";
 const BRIDGE_STYLE: &str = r#"<style data-acowork-bridge="1">html,body{color-scheme:light;background:#f5f5f5;}</style>"#;
 
 /// Injected into served HTML. Enables `?control` (so `window.figcraft` exists)
-/// then maps ACowork theme / openFile messages onto the page command API, asks
-/// the host to pick a file the engine will not let this page pick, and forwards
-/// the app's saves (kept in the page by `captureDownloads`) back to the host as
-/// `saveFile` messages.
+/// then maps ACowork theme / locale / openFile messages onto the page command
+/// API, asks the host to pick a file the engine will not let this page pick, and
+/// forwards the app's saves (kept in the page by `captureDownloads`) back to the
+/// host as `saveFile` messages.
+/// The language also arrives as `?lang=` for the first frame (`apps/figcraft-web`
+/// reads it); `langCommand` below is what follows a language change while the app runs.
 const BRIDGE_SCRIPT: &str = r##"<script data-acowork-bridge="2">
 (function(){
   var APP="figcraft";
@@ -76,7 +78,7 @@ const BRIDGE_SCRIPT: &str = r##"<script data-acowork-bridge="2">
   // and the command are the app's business, the waiting for its page API to
   // exist is the bridge's — same split as the theme above.
   var lastLang=null,langApplied=null,langTimer=null;
-  function langCommand(tag){return null;}
+  function langCommand(tag){return tag?["pref.language",{language:tag}]:null;}
   function stopLang(){if(langTimer){clearInterval(langTimer);langTimer=null;}}
 
   function applyLang(){
@@ -617,6 +619,7 @@ mod tests {
         let out = inject_acowork_bridge(html);
         assert!(out.contains(BRIDGE_MARK));
         assert!(out.contains("view.themeDark"));
+        assert!(out.contains("pref.language"), "a language change while the app runs");
         assert!(out.contains("openFile"));
         assert!(out.contains("captureDownloads(true)"));
         assert!(out.contains("type:\"saveFile\""));

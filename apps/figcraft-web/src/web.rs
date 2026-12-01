@@ -313,9 +313,13 @@ impl Services for WebServices {
             log::warn!("couldn't keep your name: {e:?}");
         }
     }
-    /// The browser's language (`navigator.language`).
+    /// The language to start in: the host's `?lang=` flag first, then the browser's
+    /// (`navigator.language`). ACowork names the language its own interface is in in the URL it opens
+    /// the app with, and this choice is made before the first frame, so the URL is the only channel
+    /// that reaches it. Like `VECTORCRAFT_LOCALE` on the desktop it stands in for the system language
+    /// only: an explicit language in Preferences still wins.
     fn system_language(&self) -> Option<String> {
-        web_sys::window().and_then(|w| w.navigator().language())
+        crate::query::lang(&query()).or_else(|| web_sys::window().and_then(|w| w.navigator().language()))
     }
     /// The Gamepad API's controllers with the standard mapping (its button order is the layout's;
     /// others are skipped). Browsers list controllers once one of their buttons is pressed.
