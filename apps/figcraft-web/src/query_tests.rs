@@ -1,14 +1,15 @@
-//! `#join=`, `?control` and `?lang=` in the page's URL, and the server the page names for itself.
+//! `#join=`, `?control`, `?lang=` and `?save=managed` in the page's URL, and the server the page
+//! names for itself.
 
-use crate::query::{control, join_link, lang, page_server};
+use crate::query::{confirms_saves, control, join_link, lang, page_server};
 
 #[test]
 fn join_takes_the_rest_of_the_fragment() {
     let link = "figcraft://join?host=192.168.1.20:47900&file=abc&token=AbCdEfGhIjKlMnOpQrStUv";
     assert_eq!(join_link(&format!("#join={link}")), Some(link), "a pasted link keeps its own &s");
     assert_eq!(join_link(&format!("#x=1&join={link}")), Some(link), "after other entries");
-    assert_eq!(join_link("#join=figcraft%3A%2F%2Fjoin%3Fhost%3Dh"), Some("figcraft%3A%2F%2Fjoin%3Fhost%3Dh"), "escaped, decoded later");
-    assert_eq!(join_link("join=K7M-2QX-9TD"), Some("K7M-2QX-9TD"), "a join code, no leading #");
+    assert_eq!(join_link(&format!("#join=figcraft%3A%2F%2Fjoin%3Fhost%3Dh")), Some("figcraft%3A%2F%2Fjoin%3Fhost%3Dh"), "escaped, decoded later");
+    assert_eq!(join_link("#join=K7M-2QX-9TD"), Some("K7M-2QX-9TD"), "a join code, no leading #");
 }
 
 #[test]
@@ -71,4 +72,48 @@ fn a_language_flag_is_not_guessed_at() {
     assert_eq!(lang("?lang=zh--CN"), None, "no empty part");
     assert_eq!(lang("?lang=zh-CN.UTF-8"), None, "a POSIX locale name is not a tag");
     assert_eq!(lang(&format!("?lang={}", "a".repeat(36))), None, "overlong");
+}
+
+#[test]
+fn a_page_ignores_invalid_server_endpoints() {
+    for bad in [
+        "ws://",
+        "wss://",
+        "wss:///figcraft/",
+        "wss://:443/",
+        "wss://figcraft.example:0/",
+        "wss://figcraft.example:65536/",
+        "wss://figcraft.example:port/",
+        "wss://[::1/",
+        "wss://figcraft.example/a@b/",
+    ] {
+        assert_eq!(page_server(bad), None, "{bad:?} must not replace the default server");
+    }
+}
+
+#[test]
+fn a_page_preserves_valid_server_endpoint_spelling() {
+    for server in ["ws://localhost:47900/", "wss://figcraft.example/figcraft/", "wss://[::1]:47900/figcraft/"] {
+        assert_eq!(page_server(server).as_deref(), Some(server), "{server}");
+    }
+}
+
+#[test]
+fn a_page_rejects_server_delimiters_that_endpoint_parsing_would_strip() {
+    for suffix in ["'", "\"", "<", ">", "\"'>"] {
+        let server = format!("wss://figcraft.example/{suffix}");
+        assert!(figcraft_collab_net::Endpoint::parse(&server).is_ok(), "the parser cleans {server:?}");
+        assert_eq!(page_server(&server), None, "{server:?} must not replace the default server");
+    }
+}
+
+#[test]
+fn confirmed_saves_are_opt_in() {
+    assert!(confirms_saves("?host=parent&save=managed", None));
+    assert!(confirms_saves("save=managed", None), "no leading ?");
+    assert!(confirms_saves("", Some("managed")), "a page host's canvas attribute");
+    for search in ["", "?host=parent", "?save", "?save=", "?save=auto", "?save=managedx", "?xsave=managed", "?save=Managed"] {
+        assert!(!confirms_saves(search, None), "{search:?}");
+    }
+    assert!(!confirms_saves("?host=parent", Some("auto")));
 }
