@@ -202,12 +202,11 @@ fallback; `?webgl` forces WebGL2. 0.1.0: wasm 17.7 MiB raw, 6.7 MiB gzip, 4.4 Mi
 `apps/figcraft-web/.cargo/config.toml` builds it with wasm SIMD (`+simd128`), which keeps the
 glyph rasterizer's scalar fallback out of the module.
 
-The wasm is built with the size-optimised `web-release` Cargo profile (`opt-level = "s"`, fat
-LTO, one codegen unit; `data-cargo-profile` in `apps/figcraft-web/index.html`) and then
-`wasm-opt -Oz`, which needs the wasm features rustc emits by default passed explicitly
-(`data-wasm-opt-params`). Sizes: 0.2.0 21.1 MiB and 0.3.0 25.8 MiB (failed the gate; the plugin
-interpreter and collaboration code landed) with the desktop `release` profile; 0.3.1 17.2 MiB
-with `web-release`. The desktop builds keep `release`.
+The wasm is built with the normal Cargo `release` profile (speed — ACowork hosting; the old
+`web-release` / `opt-level = "z"` path made canvas work stutter) and then `wasm-opt -Oz`.
+`packaging/web/package.sh` still enforces the Cloudflare ~25 MiB per-file cap; if a size-only
+static publish needs to squeeze under that gate again, restore a size profile separately from
+the ACowork hosted UI build. Desktop builds stay on `release`.
 
 ## Secrets
 
