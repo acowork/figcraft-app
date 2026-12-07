@@ -81,6 +81,23 @@ impl FigApp {
         }
     }
 
+    /// The host stored this document under `name`: a Save As renamed it there, or the
+    /// host's library de-duplicated it.
+    ///
+    /// The window title shows the document's own name (`file.rename`'s), and the next
+    /// Save hands the file over under it — so it is the document's name from now on.
+    pub fn apply_host_name(&mut self, name: &str) {
+        let stem = std::path::Path::new(name)
+            .file_stem()
+            .map(|stem| stem.to_string_lossy().to_string())
+            .unwrap_or_else(|| name.to_string());
+        let stem = stem.trim();
+        if stem.is_empty() || self.session.doc().is_ok_and(|d| d.name == stem) {
+            return;
+        }
+        self.run("file.rename", serde_json::json!({ "name": stem }));
+    }
+
     /// The host didn't store the document file handed over under `name` ([`Delivery::Pending`]),
     /// for the reason `why`: the document keeps its unsaved changes, and the user is told.
     pub fn document_not_stored(&mut self, name: &str, why: &str) {

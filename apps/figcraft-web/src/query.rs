@@ -92,4 +92,3 @@ pub fn lang(search: &str) -> Option<String> {
 pub fn confirms_saves(search: &str, data_save: Option<&str>) -> bool {
     search.strip_prefix('?').unwrap_or(search).split('&').any(|entry| entry == "save=managed") || data_save == Some("managed")
 }
-}

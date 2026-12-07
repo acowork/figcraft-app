@@ -97,6 +97,11 @@ pub struct Bridge {
     server: Option<String>,
     /// The `figcraft:publish` waiting for the user and the server.
     publishing: Rc<RefCell<Option<Waiting>>>,
+    /// The name the host stored the last save under, when it says one: a Save As renamed
+    /// the file there, or the host's library de-duplicated it.
+    stored_as: Rc<RefCell<Option<String>>>,
+    /// Wakes the app for a repaint: a name arrives between frames.
+    repaint: Rc<RefCell<Option<egui::Context>>>,
 }
 
 impl Bridge {
@@ -107,7 +112,7 @@ impl Bridge {
     pub fn connect(canvas: &web_sys::HtmlCanvasElement, confirms_saves: bool, server: Option<String>) -> Option<Self> {
         let host = Host::connect(APP, canvas)?;
         let channel = Channel::of(host.mode(), canvas)?;
-        Some(Self {
+        let bridge = Self {
             host: Rc::new(host),
             confirms_saves,
             saves: Rc::default(),
@@ -115,12 +120,44 @@ impl Bridge {
             channel: Rc::new(channel),
             server,
             publishing: Rc::default(),
-        })
+            stored_as: Rc::default(),
+            repaint: Rc::default(),
+        };
+        bridge.listen_stored_names(canvas);
+        Some(bridge)
+    }
+
+    /// The host answers a save with `saved` and the name the file ended up with. The host
+    /// crate's `Message::Saved` carries only the id, so the name is read from the event.
+    fn listen_stored_names(&self, canvas: &web_sys::HtmlCanvasElement) {
+        let stored_as = self.stored_as.clone();
+        let repaint = self.repaint.clone();
+        let handler = wasm_bindgen::closure::Closure::<dyn FnMut(web_sys::Event)>::new(move |event: web_sys::Event| {
+            let name = js_sys::Reflect::get(&event, &JsValue::from_str("detail"))
+                .ok()
+                .and_then(|detail| js_sys::Reflect::get(&detail, &JsValue::from_str("name")).ok())
+                .and_then(|name| name.as_string())
+                .unwrap_or_default();
+            if !name.is_empty() {
+                *stored_as.borrow_mut() = Some(name);
+                if let Some(ctx) = repaint.borrow().as_ref() {
+                    ctx.request_repaint();
+                }
+            }
+        });
+        let target: &web_sys::EventTarget = canvas.as_ref();
+        // The canvas lives as long as the page: the listener has to as well.
+        let _ = target.add_event_listener_with_callback(
+            &craft_web_host::message_type(APP, "saved"),
+            handler.as_ref().unchecked_ref(),
+        );
+        handler.forget();
     }
 
     /// Hear the host's messages. They are handled in the shell's next frame ([`Bridge::frame`]),
     /// in the order they came.
     pub fn listen(&self, ctx: egui::Context) {
+        *self.repaint.borrow_mut() = Some(ctx.clone());
         let (inbox, repaint) = (self.inbox.clone(), ctx.clone());
         self.host.listen(move |message| {
             let heard = match message {
@@ -144,6 +181,11 @@ impl Bridge {
     /// as a dropped one does; a `saved` marks its document saved), and end a save that waited too
     /// long. `now_ms`: the app's clock, which also wakes the app when the waiting save times out.
     pub fn frame(&self, fig: &mut FigApp, ctx: &egui::Context, now_ms: u64) {
+        // The host's own name for the file it stored, before the receipt marks it saved: the
+        // title bar shows the document's name, so it has to follow a rename.
+        if let Some(name) = self.stored_as.borrow_mut().take() {
+            fig.apply_host_name(&name);
+        }
         let mut heard = std::mem::take(&mut *self.inbox.borrow_mut());
         while let Some(message) = heard.pop_front() {
             match message {

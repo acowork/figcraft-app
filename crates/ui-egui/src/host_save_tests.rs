@@ -37,6 +37,21 @@ fn app(file: Option<&'static str>) -> (FigApp, Saved) {
     (app, got)
 }
 
+/// The host stored the file under another name (a Save As renamed it there, or its library
+/// de-duplicated it): the window title shows the document's name, so it has to follow.
+#[test]
+fn a_host_name_replaces_the_old_one_in_the_title_bar() {
+    let (mut app, _got) = app(Some("a.figcraft"));
+    assert_eq!(app.session.doc().unwrap().name, "Original");
+
+    app.apply_host_name("b.figcraft");
+
+    assert_eq!(app.session.doc().unwrap().name, "b", "the title bar names the file the host stored");
+
+    app.apply_host_name("");
+    assert_eq!(app.session.doc().unwrap().name, "b", "a host that says nothing renames nothing");
+}
+
 #[test]
 fn save_keeps_the_name_the_host_opened() {
     let (mut app, got) = app(Some("client.figcraft"));
