@@ -7,7 +7,7 @@ use serde_json::json;
 
 use crate::FigApp;
 use crate::a11y;
-use crate::i18n::{self, tr, tr_noop, trf, trn};
+use crate::i18n::{self, tr, tr_noop, trn};
 use crate::icons::{self, Icon};
 use crate::theme::{Tokens, regular};
 use crate::toolbar::pretty_shortcut;
@@ -45,6 +45,7 @@ pub const UI_COMMANDS: &[&str] = &[
     "edit.copyAsSvg",
     "edit.copyAsPng",
     "edit.copyLink",
+    "file.copyId",
 ];
 
 /// Dev Mode (the Inspect tab) refuses command `id` from the menus, shortcuts, clipboard, the
@@ -75,6 +76,13 @@ pub fn record_recent(app: &mut FigApp, key: &str) {
 pub(crate) fn copy_link(app: &mut FigApp, id: figcraft_doc::NodeId) {
     app.clipboard_set_text(&id.link());
     app.toast(tr("Link copied"));
+}
+
+/// Put open file `uid`'s link ([`figcraft_engine::Session::file_link`]), which an agent's call
+/// takes as its `document`, on the clipboard and say so (File ▸ Copy file ID, a file tab's menu).
+pub(crate) fn copy_file_id(app: &mut FigApp, uid: u64) {
+    app.clipboard_set_text(&figcraft_engine::Session::file_link(uid));
+    app.toast(tr("File ID copied"));
 }
 
 /// Run a menu, shortcut or palette action by id: actions that need the UI (dialogs, panels, the
@@ -109,7 +117,7 @@ pub fn invoke(app: &mut FigApp, id: &str) {
         "plugin.import" => crate::plugins_ui::import_dialog(app),
         "file.import" => app.import_dialog(false),
         "file.placeImage" => app.import_dialog(true),
-        "file.save" => app.save(),
+        "file.save" => app.save_in_background(),
         "file.saveAs" => app.save_as_dialog(),
         "file.openRecent" => {
             app.ui.home = true;
@@ -118,7 +126,8 @@ pub fn invoke(app: &mut FigApp, id: &str) {
         "file.saveVersion" => crate::versions::start_save(app),
         "branch.create" => crate::versions::start_branch(app),
         "file.export" | "file.exportSvg" => app.ui.export_preview = true,
-        "file.exportFramesPdf" => export_frames_pdf(app),
+        "file.exportFramesPdf" => export_page_file(app, id, "pdf"),
+        "file.exportPrototypeHtml" => export_page_file(app, id, "html"),
         "edit.copyAsCss" => {
             let ids = app.session.selection();
             if let (Some(first), Ok(doc)) = (ids.first(), app.session.doc()) {
@@ -161,6 +170,12 @@ pub fn invoke(app: &mut FigApp, id: &str) {
             // The selected layer's link, else the page's (#2507).
             if let Some(id) = app.session.selection().first().copied().or_else(|| app.session.page().ok()) {
                 copy_link(app, id);
+            }
+        }
+        // The file in front, from the menu or the Actions palette: the keyboard's way to it.
+        "file.copyId" => {
+            if let Ok(uid) = app.session.ds().map(|d| d.uid) {
+                copy_file_id(app, uid);
             }
         }
         "edit.findReplace" => app.ui.find = Some((String::new(), String::new())),
@@ -234,6 +249,7 @@ pub fn invoke(app: &mut FigApp, id: &str) {
             }
         }
         "edit.paste" => paste(app, None, None),
+        "edit.pasteReplace" => clipboard::paste_replace(app),
         "file.close" if app.session.ds().is_ok_and(|d| d.is_dirty() && d.branch_of.is_none()) => {
             crate::windows::ask_close_tab(app, app.session.active);
         }
@@ -243,28 +259,41 @@ pub fn invoke(app: &mut FigApp, id: &str) {
     }
 }
 
-/// Every visible top-level frame of the page as one PDF page each, through a save dialog.
-fn export_frames_pdf(app: &mut FigApp) {
+/// Every visible top-level frame of the page in one file (`id` writes it, `ext` names it), through
+/// a save dialog or a browser download: a PDF page each, or the prototype as HTML. The toast counts
+/// what was left out.
+fn export_page_file(app: &mut FigApp, id: &str, ext: &str) {
     let name = app.session.doc().map(|d| d.name.clone()).unwrap_or_else(|_| "Untitled".into());
+    let file = format!("{name}.{ext}");
     if app.services.downloads() {
-        let file = format!("{name}.pdf");
-        if let Some(r) = app.run("file.exportFramesPdf", json!({}))
+        if let Some(mut r) = app.run(id, json!({}))
             && app.download(&file, &r)
         {
-            app.toast(trf("Exported {name}", &[("name", &file)]));
+            r["name"] = json!(file);
+            crate::dialogs::fig_exported(app, &r);
         }
         return;
     }
-    app.pick_save(tr("Export"), &format!("{name}.pdf"), &["pdf"], |app, p| {
-        if app.run("file.exportFramesPdf", json!({"path": p.to_string_lossy()})).is_some() {
-            app.toast(trf("Exported {name}", &[("name", &p.file_name().map(|f| f.to_string_lossy().to_string()).unwrap_or_default())]));
+    let id = id.to_string();
+    app.pick_save(tr("Export"), &file, &[ext], move |app, p| {
+        if let Some(r) = app.run(&id, json!({"path": p.to_string_lossy()})) {
+            crate::dialogs::fig_exported(app, &r);
         }
     });
 }
 
 /// Whether a menu id is available (registered in the engine or handled by the UI).
 pub fn available(id: &str) -> bool {
-    !id.is_empty() && (figcraft_engine::find_command(id).is_some() || UI_COMMANDS.contains(&id)) && (PLUGINS_RUN || !is_plugin_command(id))
+    !id.is_empty()
+        && (figcraft_engine::find_command(id).is_some() || UI_COMMANDS.contains(&id))
+        && (PLUGINS_RUN || !is_plugin_command(id))
+        && !platform_hides(id)
+}
+
+/// Commands this platform can't run, left out of its menus: the browser can neither start another
+/// app nor see the file it saves.
+fn platform_hides(id: &str) -> bool {
+    cfg!(target_arch = "wasm32") && id == "image.editInPhotoCraft"
 }
 
 /// Whether this build runs plugins. The browser version has no plugin runtime (#2720): its main
@@ -293,6 +322,9 @@ fn menu_level(app: &mut FigApp, ui: &mut Ui, prefix: &str) -> bool {
                     separator(ui);
                     last_sep = true;
                 }
+                continue;
+            }
+            if platform_hides(m.id) {
                 continue;
             }
             last_sep = false;
@@ -479,6 +511,11 @@ pub fn popups(app: &mut FigApp, ctx: &egui::Context) {
                     close = true;
                 }
                 let has_sel = !ids.is_empty();
+                // The agent, first for a selection: ask about it, or one of the quick requests.
+                #[cfg(not(target_arch = "wasm32"))]
+                if has_sel && crate::chat::context_menu(app, ui, &t) {
+                    close = true;
+                }
                 // Sections in the selection add a contents toggle naming what it will do.
                 let section_toggle = app.session.doc().ok().and_then(|doc| {
                     let secs: Vec<bool> = ids
@@ -559,6 +596,7 @@ pub fn popups(app: &mut FigApp, ctx: &egui::Context) {
                         (tr("Paste here"), "edit.paste"),
                         ("-", ""),
                         (tr("Select all"), "select.all"),
+                        (tr("Unlock all"), "object.unlockAll"),
                         ("-", ""),
                         (tr("Show/Hide UI"), "view.toggleUi"),
                         (tr("Zoom to fit"), "view.zoomFit"),
@@ -582,6 +620,9 @@ pub fn popups(app: &mut FigApp, ctx: &egui::Context) {
                     entries.insert(at + 1, (label, "component.combineVariants"));
                 }
                 if images && let Some(at) = entries.iter().position(|e| e.1 == "object.mask") {
+                    if crop && available("image.editInPhotoCraft") {
+                        entries.insert(at + 1, (tr("Edit in PhotoCraft"), "image.editInPhotoCraft"));
+                    }
                     entries.insert(at + 1, (tr("Vectorize"), "image.vectorize"));
                     if crop {
                         entries.insert(at + 1, (tr("Crop image"), "image.crop"));
@@ -597,6 +638,10 @@ pub fn popups(app: &mut FigApp, ctx: &egui::Context) {
                     && let Some(at) = entries.iter().position(|e| e.1 == "component.create")
                 {
                     entries[at] = (tr("Go to main component"), "component.goToMain");
+                }
+                // A component or component set has nothing to create (#892).
+                if app.session.doc().ok().is_some_and(|doc| !figcraft_engine::cmd::component::can_create(doc, &ids)) {
+                    entries.retain(|e| e.1 != "component.create");
                 }
                 // A right-clicked ruler guide (selected, with no layers) can be removed.
                 if !has_sel && app.session.ds().is_ok_and(|d| d.selected_guide().is_some()) {

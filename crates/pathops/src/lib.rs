@@ -36,6 +36,8 @@ mod round_tests;
 mod rounded_side_strokes_tests;
 #[cfg(test)]
 mod sides_tests;
+#[cfg(test)]
+mod sliver_tests;
 pub mod trace;
 #[cfg(test)]
 mod trace_tests;
@@ -116,20 +118,52 @@ fn binary(a: &BezPath, b: &BezPath, op: linesweeper::BinaryOp) -> Result<BezPath
 
 /// [`binary`] with both operands read by fill rule `rule`.
 fn binary_by(a: &BezPath, b: &BezPath, rule: linesweeper::FillRule, op: linesweeper::BinaryOp) -> Result<BezPath, PathOpsError> {
+    Ok(binary_contours(a, b, rule, op)?.map_or_else(BezPath::new, |c| solid_contours(&c)))
+}
+
+/// The sweep's contours for [`binary_by`] (`None`: both operands empty).
+fn binary_contours(
+    a: &BezPath,
+    b: &BezPath,
+    rule: linesweeper::FillRule,
+    op: linesweeper::BinaryOp,
+) -> Result<Option<linesweeper::topology::Contours>, PathOpsError> {
     if a.elements().is_empty() && b.elements().is_empty() {
-        return Ok(BezPath::new());
+        return Ok(None);
     }
     if !finite(a) || !finite(b) {
         return Err(PathOpsError::BadInput);
     }
     let (a, b) = (closed(a), closed(b));
     budget::check([&a, &b])?;
-    let contours = sweep(|| linesweeper::binary_op(&a, &b, rule, op).map_err(|_| PathOpsError::BadInput))?;
+    sweep(|| linesweeper::binary_op(&a, &b, rule, op).map_err(|_| PathOpsError::BadInput)).map(Some)
+}
+
+/// The thinnest contour (mean width, document units) kept from a sweep: narrower ones are slivers
+/// the sweep leaves where two edges nearly coincide, a stray line with nothing inside (#1572).
+const MIN_CONTOUR_WIDTH: f64 = 1e-3;
+
+/// Does contour `path` enclose more than a sliver? Its length is measured along its control
+/// points: never shorter than the curve, and far cheaper than measuring the curve itself.
+fn solid(path: &BezPath) -> bool {
+    let length: f64 = path
+        .segments()
+        .map(|s| match s {
+            PathSeg::Line(l) => l.p0.distance(l.p1),
+            PathSeg::Quad(q) => q.p0.distance(q.p1) + q.p1.distance(q.p2),
+            PathSeg::Cubic(c) => c.p0.distance(c.p1) + c.p1.distance(c.p2) + c.p2.distance(c.p3),
+        })
+        .sum();
+    2.0 * path.area().abs() > MIN_CONTOUR_WIDTH * length
+}
+
+/// The sweep's contours as one path, slivers left out.
+fn solid_contours(contours: &linesweeper::topology::Contours) -> BezPath {
     let mut out = BezPath::new();
-    for c in contours.contours() {
+    for c in contours.contours().filter(|c| solid(&c.path)) {
         out.extend(c.path.elements().iter().copied());
     }
-    Ok(out)
+    out
 }
 
 /// Normalise a single path's winding (non-zero) into simple even-odd contours.
@@ -142,6 +176,17 @@ pub fn simplify(path: &BezPath) -> Result<BezPath, PathOpsError> {
 pub fn simplify_with_rule(path: &BezPath, even_odd: bool) -> Result<BezPath, PathOpsError> {
     let rule = if even_odd { linesweeper::FillRule::EvenOdd } else { linesweeper::FillRule::NonZero };
     binary_by(path, &BezPath::new(), rule, linesweeper::BinaryOp::Union)
+}
+
+/// [`simplify_with_rule`] keeping every contour, however narrow: for a path that is scaled up
+/// before it is combined further, where a sliver here can be a visible width there.
+pub fn normalize_with_rule(path: &BezPath, even_odd: bool) -> Result<BezPath, PathOpsError> {
+    let rule = if even_odd { linesweeper::FillRule::EvenOdd } else { linesweeper::FillRule::NonZero };
+    let mut out = BezPath::new();
+    for c in binary_contours(path, &BezPath::new(), rule, linesweeper::BinaryOp::Union)?.iter().flat_map(|c| c.contours()) {
+        out.extend(c.path.elements().iter().copied());
+    }
+    Ok(out)
 }
 
 /// Combine `acc` (the operands so far) with the next operand `p` by `op`.
@@ -284,11 +329,7 @@ fn plain(path: &BezPath, even_odd: bool) -> BezPath {
     let rule = if even_odd { linesweeper::FillRule::EvenOdd } else { linesweeper::FillRule::NonZero };
     let swept = sweep(|| linesweeper::binary_op(path, &BezPath::new(), rule, linesweeper::BinaryOp::Union).map_err(|_| PathOpsError::BadInput));
     let Ok(contours) = swept else { return path.clone() };
-    let mut out = BezPath::new();
-    for c in contours.contours() {
-        out.extend(c.path.elements().iter().copied());
-    }
-    out
+    solid_contours(&contours)
 }
 
 /// [`faces`] of the closed, simple `paths`, swept with tolerance `eps`.
@@ -314,9 +355,9 @@ fn arrange(closed_paths: &[BezPath], eps: f64) -> Result<Vec<ArrangementFace>, P
         let all: Vec<&linesweeper::topology::Contour> = contours.contours().collect();
         // Each outer contour with its direct holes is one connected face (islands inside the
         // holes are faces of their own).
-        for (i, c) in all.iter().enumerate().filter(|(_, c)| c.outer) {
+        for (i, c) in all.iter().enumerate().filter(|(_, c)| c.outer && solid(&c.path)) {
             let mut path = c.path.clone();
-            for hole in all.iter().filter(|h| !h.outer && h.parent.map(|p| p.0) == Some(i)) {
+            for hole in all.iter().filter(|h| !h.outer && h.parent.map(|p| p.0) == Some(i) && solid(&h.path)) {
                 path.extend(hole.path.elements().iter().copied());
             }
             out.push(ArrangementFace { path, cover: cover.clone() });

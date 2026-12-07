@@ -399,6 +399,9 @@ fn selection_overlay(
     let mut size_label = None;
     let (geo, shift, page_shift) = shown_geometry(app, painter, ds, doc, sel);
     let col = geo.col;
+    if let Some(cell) = figcraft_engine::board_table::active_cell(&app.session) {
+        draw_outline(app, painter, doc, cell, stroke(accent(painter), 2.0));
+    }
     if shift == egui::Vec2::ZERO {
         painter.extend(geo.outlines.iter().cloned());
     } else {
@@ -453,12 +456,18 @@ fn selection_overlay(
                 edge_handle(painter, a, c, col);
             }
         }
-        // Its path handles, one for each portion that can be dragged.
+        // Its path handles, one for each portion that can be dragged: a straight line's own bends
+        // are rings, like its ends but smaller.
         let paths = if app.session.tool.dev_mode { Vec::new() } else { figcraft_engine::board::selected_connector_handles(doc, sel, zoom) };
-        for (_, at) in paths {
+        for (portion, at) in paths {
             let c = app.to_screen(at.x, at.y);
-            painter.circle_filled(c, 3.5, col);
-            painter.circle_stroke(c, 3.5, stroke(Color32::WHITE, 1.0));
+            if sel.first().and_then(|id| figcraft_engine::board::bend_of(doc, *id, portion)).is_some() {
+                painter.circle_filled(c, 4.0, Color32::WHITE);
+                painter.circle_stroke(c, 4.0, stroke(col, 1.5));
+            } else {
+                painter.circle_filled(c, 3.5, col);
+                painter.circle_stroke(c, 3.5, stroke(Color32::WHITE, 1.0));
+            }
         }
         for end in connector.into_iter().flatten().filter(|_| !app.session.tool.dev_mode) {
             let c = app.to_screen(end.x, end.y);
@@ -736,8 +745,8 @@ fn arc_overlay(app: &FigApp, painter: &egui::Painter, col: Color32) {
     }
 }
 
-/// The selected shape's corner radius handles and a star's ratio handle (the hovered or dragged
-/// one larger) and, while one is dragged, its value beside it.
+/// The selected shape's corner radius handles, a star's ratio handle or a text's size handle (the
+/// hovered or dragged one larger) and, while one is dragged, its value beside it.
 fn shape_overlay(app: &FigApp, painter: &egui::Painter, col: Color32) {
     use figcraft_engine::shape_handles::ShapeHandle;
     let ov = &app.session.tool.overlay;
@@ -753,8 +762,12 @@ fn shape_overlay(app: &FigApp, painter: &egui::Painter, col: Color32) {
             ShapeHandle::Radius { .. } => format!("{} {}", tr("Radius"), hint.value),
             ShapeHandle::Ratio => format!("{} {}%", tr("Ratio"), hint.value),
             ShapeHandle::Count => format!("{} {}", tr("Count"), hint.value),
+            ShapeHandle::FontSize => format!("{} {}", tr("Font size"), hint.value),
         };
-        pill(painter, c + vec2(12.0, 12.0), Align2::LEFT_TOP, text, col);
+        // The text size handle sits on the bottom edge, over the "W × H" label: read out below it.
+        let (at, align) =
+            if hint.handle == ShapeHandle::FontSize { (c + vec2(0.0, 30.0), Align2::CENTER_TOP) } else { (c + vec2(12.0, 12.0), Align2::LEFT_TOP) };
+        pill(painter, at, align, text, col);
     }
 }
 
@@ -827,6 +840,10 @@ fn vector_overlay(
         Some(VHit::Segment { seg, .. }) => Some(seg),
         _ => None,
     };
+    // Where the fill closes an open loop: fainter than a segment, as there is none to pick there.
+    for [a, b] in &o.fill_edges {
+        painter.line_segment([sp(a), sp(b)], stroke(accent(painter).gamma_multiply(0.6), 1.0));
+    }
     for (i, seg) in o.segments.iter().enumerate() {
         let [a, b, c, d] = [sp(&seg[0]), sp(&seg[1]), sp(&seg[2]), sp(&seg[3])];
         let w = if o.selected_segments.contains(&i) {

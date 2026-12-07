@@ -14,6 +14,8 @@ struct GroupDocCheckpoint {
     redo: Vec<HistoryEntry>,
     limit: usize,
     group_step: Option<usize>,
+    /// A rolled-back `image.syncEdits` must leave its saves to be taken in again.
+    image_edits: Vec<cmd::image::ImageEdit>,
 }
 
 struct GroupCheckpoint {
@@ -133,9 +135,16 @@ impl Session {
         }
         ds.text_edit = None;
         if live {
-            return Ok(self.live_travel(true));
+            let changed = self.live_travel(true);
+            if changed && let Some(ve) = &mut self.ds_mut()?.vector_edit {
+                ve.box_angle = 0.0;
+            }
+            return Ok(changed);
         }
         let Some(e) = ds.history.undo.pop() else { return Ok(false) };
+        if let Some(ve) = &mut ds.vector_edit {
+            ve.box_angle = 0.0;
+        }
         let redo = HistoryEntry { label: e.label.clone(), doc: ds.doc.clone(), selection: ds.selection.clone(), page: ds.page };
         ds.doc = e.doc;
         cmd::facilitate::keep(&redo.doc, &mut ds.doc);
@@ -174,9 +183,16 @@ impl Session {
         }
         ds.text_edit = None;
         if live {
-            return Ok(self.live_travel(false));
+            let changed = self.live_travel(false);
+            if changed && let Some(ve) = &mut self.ds_mut()?.vector_edit {
+                ve.box_angle = 0.0;
+            }
+            return Ok(changed);
         }
         let Some(e) = ds.history.redo.pop() else { return Ok(false) };
+        if let Some(ve) = &mut ds.vector_edit {
+            ve.box_angle = 0.0;
+        }
         let undo = HistoryEntry { label: e.label.clone(), doc: ds.doc.clone(), selection: ds.selection.clone(), page: ds.page };
         ds.doc = e.doc;
         cmd::facilitate::keep(&undo.doc, &mut ds.doc);
@@ -336,6 +352,7 @@ impl Session {
                 redo: ds.history.redo.clone(),
                 limit: ds.history.limit,
                 group_step: ds.history.group_step,
+                image_edits: ds.image_edits.clone(),
             })
             .collect();
         let before = GroupCheckpoint {
@@ -380,6 +397,8 @@ impl Session {
                 ds.history.undo = saved.undo;
                 ds.history.limit = saved.limit;
                 ds.history.group_step = saved.group_step;
+                ds.image_edits = saved.image_edits;
+                cmd::image::forget_own_writes(ds);
             }
         }
         self.active = before.active;

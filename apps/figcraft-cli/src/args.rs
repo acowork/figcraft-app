@@ -14,6 +14,7 @@ use figcraft_doc::{PrintSettings, VdCompat};
 ///
 /// Files: .figcraft (native), .penpot (Penpot 2.x), .json (FigCraft or REST API file JSON), .fig
 /// (best effort; `info` lists what wasn't imported), .sketch (Sketch 48 or newer, best effort),
+/// .xd (Adobe XD, best effort),
 /// .svg, .png/.jpg/.webp/.gif/.bmp (open as an image layer), camera raw files such as .rw2, .cr2,
 /// .cr3, .nef, .arw, .raf, .orf and .dng (developed as shot into an image layer).
 #[derive(Parser)]
@@ -142,6 +143,9 @@ pub struct ExportArgs {
     /// PDF: write CMYK colour
     #[arg(long)]
     pub cmyk: bool,
+    /// PDF: write CMYK colour with the profile of its conversion as the output intent (implies --cmyk)
+    #[arg(long)]
+    pub output_intent: bool,
     /// Android Vector Drawable: what the format can't draw is approximated (bestEffort), left out
     /// (exact) or dropped without notes (ignore)
     #[arg(long, value_name = "bestEffort|exact|ignore", value_parser = vd_compat, default_value = "bestEffort")]
@@ -150,6 +154,11 @@ pub struct ExportArgs {
     /// content. For fig, penpot and xml, the formats that report what they can't hold
     #[arg(long)]
     pub strict: bool,
+    /// Write PNGs in the folders an app project reads, at the scales it wants: flat (one file per
+    /// layer, the default), flutter (name.png, 2.0x/ and 3.0x/), ios (name.imageset/ with its
+    /// Contents.json) or android (drawable-mdpi/ to drawable-xxxhdpi/). <OUT> is a folder
+    #[arg(long, value_name = "flat|flutter|ios|android", value_parser = layout, conflicts_with_all = ["format", "scale"])]
+    pub layout: Option<String>,
     #[command(flatten)]
     pub roots: RootArgs,
 }
@@ -157,7 +166,13 @@ pub struct ExportArgs {
 impl ExportArgs {
     /// The PDF print options.
     pub fn print(&self) -> PrintSettings {
-        PrintSettings { bleed: self.bleed, crop_marks: self.crop_marks, bleed_marks: self.bleed_marks, cmyk: self.cmyk }
+        PrintSettings {
+            bleed: self.bleed,
+            crop_marks: self.crop_marks,
+            bleed_marks: self.bleed_marks,
+            cmyk: self.cmyk || self.output_intent,
+            output_intent: self.output_intent,
+        }
     }
 }
 
@@ -255,13 +270,18 @@ pub struct CommandsArgs {
 /// roots.
 #[derive(Args)]
 pub struct McpArgs {
-    /// Attach to the app started with `figcraft --control PORT`; a bare port means 127.0.0.1:PORT.
-    /// Refuses the automation roots
+    /// Deprecated, goes in a future release: plain `mcp` finds the open window while the ArtCraft
+    /// Launcher lets agents use FigCraft. Attaches to the app started with `figcraft --control
+    /// PORT`; a bare port means 127.0.0.1:PORT. Refuses the automation roots
     #[arg(long, value_name = "PORT", value_parser = attach, conflicts_with_all = ["automation_read_root", "automation_write_root"])]
     pub attach: Option<String>,
     /// Never use the open app: a session without a window, confined to the automation roots
-    #[arg(long, conflicts_with = "attach")]
+    #[arg(long, conflicts_with_all = ["attach", "when_closed"])]
     pub headless: bool,
+    /// While agents may use FigCraft but it is closed: start it, serve a headless session, or fail
+    /// (default: the app's When FigCraft is closed setting)
+    #[arg(long, value_name = "launch|headless|error", value_parser = when_closed, conflicts_with = "attach")]
+    pub when_closed: Option<figcraft_engine::WhenAppClosed>,
     /// How long the attached app may take over each request, in seconds (1–600; default 60)
     #[arg(long, value_name = "SECONDS", requires = "attach", value_parser = clap::value_parser!(u64).range(1..=600))]
     pub timeout: Option<u64>,
@@ -342,10 +362,18 @@ enum ValueError {
     VdCompat,
     #[error("expected png, jpg, svg, webp, pdf, xml, fig or penpot")]
     Format,
+    #[error("expected flat, flutter, ios or android")]
+    Layout,
     #[error("expected whole numbers, like 1000,10_000")]
     WholeNumber,
     #[error("expected a port number or host:port")]
     Attach,
+    #[error("expected launch, headless or error")]
+    WhenClosed,
+}
+
+fn when_closed(s: &str) -> Result<figcraft_engine::WhenAppClosed, ValueError> {
+    figcraft_engine::WhenAppClosed::parse(s).ok_or(ValueError::WhenClosed)
 }
 
 fn scale(s: &str) -> Result<f64, ValueError> {
@@ -380,6 +408,12 @@ fn format(s: &str) -> Result<String, ValueError> {
         "png" | "jpg" | "jpeg" | "svg" | "webp" | "pdf" | "xml" | "fig" | "penpot" => Ok(f),
         _ => Err(ValueError::Format),
     }
+}
+
+/// `--layout`, any case; `file.exportLayers` reads the same names.
+fn layout(s: &str) -> Result<String, ValueError> {
+    let l = s.to_ascii_lowercase();
+    matches!(l.as_str(), "flat" | "flutter" | "ios" | "android").then_some(l).ok_or(ValueError::Layout)
 }
 
 fn whole_number(s: &str) -> Result<usize, ValueError> {
@@ -490,7 +524,7 @@ mod tests {
             "3mm",
             "--crop-marks",
             "--bleed-marks",
-            "--cmyk",
+            "--output-intent",
             "--vd-compat",
             "exact",
         ]) else {
@@ -500,12 +534,14 @@ mod tests {
         assert_eq!((a.scale.scale, a.page.as_deref(), a.node.as_deref()), (2.0, Some("Screens"), Some("Poster")));
         let print = a.print();
         assert!((print.bleed - 3.0 * 72.0 / 25.4).abs() < 1e-9, "{}", print.bleed);
-        assert!(print.crop_marks && print.bleed_marks && print.cmyk);
+        assert!(print.crop_marks && print.bleed_marks && print.cmyk && print.output_intent, "--output-intent implies --cmyk");
         assert_eq!(a.vd_compat, figcraft_doc::VdCompat::Exact);
         // The defaults, and `--out` for `-o`.
         let Command::Export(a) = ok(&["export", "app.figcraft", "--out=exports/"]) else { panic!("export") };
         assert_eq!((a.out.as_str(), a.format.as_deref(), a.scale.scale, a.print().bleed), ("exports/", None, 1.0, 0.0));
-        assert_eq!(a.vd_compat, figcraft_doc::VdCompat::default());
+        assert_eq!((a.vd_compat, a.layout.as_deref()), (figcraft_doc::VdCompat::default(), None));
+        let Command::Export(a) = ok(&["export", "app.figcraft", "-o", "assets/", "--layout", "iOS"]) else { panic!("export") };
+        assert_eq!(a.layout.as_deref(), Some("ios"));
     }
 
     #[test]
@@ -599,6 +635,10 @@ mod tests {
             (&["export", "a", "-o", "b", "--bleed", "3in"], ValueValidation),
             (&["export", "a", "-o", "b", "--vd-compat", "sloppy"], ValueValidation),
             (&["export", "a", "-o", "b", "--format", "bmp"], ValueValidation),
+            (&["export", "a", "-o", "b", "--layout", "windows"], ValueValidation),
+            // A layout picks the format and the scales itself.
+            (&["export", "a", "-o", "b", "--layout", "ios", "--format", "svg"], ArgumentConflict),
+            (&["export", "a", "-o", "b", "--layout", "android", "--scale", "2"], ArgumentConflict),
             (&["export", "a", "-o", "b", "--page", "A", "--page", "B"], ArgumentConflict),
             (&["perf", "--shapes", "lots"], UnknownArgument),
             (&["perf", "--layers", "10,x"], ValueValidation),
