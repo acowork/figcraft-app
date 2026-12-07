@@ -1,5 +1,5 @@
 id = "figcraft"
-version = "0.18.3"
+version = "0.20.0"
 name = "FigCraft (ACowork)"
 description = "ACowork hosted adaptation of FigCraft - interface design and prototyping. Based on FigCraft by the ArtCraft team; not an ArtCraft product."
 icon = "figcraft"
